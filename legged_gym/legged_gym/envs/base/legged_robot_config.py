@@ -69,9 +69,9 @@ class LeggedRobotCfg(BaseConfig):
 
     class commands:
         curriculum = True
-        max_curriculum = 3.0
+        max_curriculum = 1.5
         num_commands = 4 # default: lin_vel_x, lin_vel_y, ang_vel_yaw, heading (in heading mode ang_vel_yaw is recomputed from heading error)
-        resampling_time = 10. # time before command are changed[s]
+        resampling_time = 8. # time before command are changed[s]
         heading_command = True # if true: compute ang vel command from heading error
         class ranges:
             lin_vel_x = [-1.0, 1.0] # min max [m/s]
@@ -111,7 +111,7 @@ class LeggedRobotCfg(BaseConfig):
         default_dof_drive_mode = 3 # see GymDofDriveModeFlags (0 is none, 1 is pos tgt, 2 is vel tgt, 3 effort)
         self_collisions = 0 # 1 to disable, 0 to enable...bitwise filter
         replace_cylinder_with_capsule = True # replace collision cylinders with capsules, leads to faster/more stable simulation
-        flip_visual_attachments = True # Some .obj meshes must be flipped from y-up to z-up
+        flip_visual_attachments = False # Some .obj meshes must be flipped from y-up to z-up
         
         density = 0.001
         angular_damping = 0.
@@ -132,7 +132,7 @@ class LeggedRobotCfg(BaseConfig):
         link_mass_range = [0.9, 1.1]
         
         randomize_friction = True
-        friction_range = [0.2, 1.25]
+        friction_range = [0.4, 1.1]
         
         randomize_restitution = False
         restitution_range = [0., 1.0]
@@ -147,15 +147,15 @@ class LeggedRobotCfg(BaseConfig):
         kd_range = [0.9, 1.1]
         
         randomize_initial_joint_pos = True
-        initial_joint_pos_range = [0.5, 1.5]
+        initial_joint_pos_range = [0.8, 1.2]
         
         disturbance = True
-        disturbance_range = [-30.0, 30.0]
+        disturbance_range = [-15.0, 15.0]
         disturbance_interval = 8
         
         push_robots = True
-        push_interval_s = 16
-        max_push_vel_xy = 1.
+        push_interval_s = 6
+        max_push_vel_xy = 0.25
 
         delay = True
 
@@ -265,10 +265,10 @@ class LeggedRobotCfgPPO(BaseConfig):
         algorithm_class_name = 'HIMPPO'
         num_steps_per_env = 100 # per iteration
         # max_iterations = 200000 # number of policy updates
-        max_iterations = 2000
+        max_iterations = 10000
 
         # logging
-        save_interval = 20 # check for potential saves every this many iterations
+        save_interval = 100 # check for potential saves every this many iterations
         experiment_name = 'test'
         run_name = ''
         # load and resume

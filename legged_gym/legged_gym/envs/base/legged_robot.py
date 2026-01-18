@@ -131,6 +131,10 @@ class LeggedRobot(BaseTask):
         
         self.feet_pos = self.rigid_body_states.view(self.num_envs, self.num_bodies, 13)[:, self.feet_indices, 0:3]
         self.feet_vel = self.rigid_body_states.view(self.num_envs, self.num_bodies, 13)[:, self.feet_indices, 7:10]
+        
+        contact = self.contact_forces[:, self.feet_indices, 2] > 1.
+        self.contact_filt = torch.logical_or(contact, self.last_contacts) 
+        self.last_contacts = contact
 
         self._post_physics_step_callback()
 
@@ -889,6 +893,18 @@ class LeggedRobot(BaseTask):
         for i in range(len(termination_contact_names)):
             self.termination_contact_indices[i] = self.gym.find_actor_rigid_body_handle(self.envs[0], self.actor_handles[0], termination_contact_names[i])
             
+        hipx_names = ["FR_HipX_joint", "FL_HipX_joint", "HR_HipX_joint", "HL_HipX_joint"]
+        self.hipx_indices = torch.zeros(len(hipx_names), dtype=torch.long, device=self.device, requires_grad=False)
+        for i, name in enumerate(hipx_names):
+            self.hipx_indices[i] = self.dof_names.index(name)
+        hipy_names = ["FR_HipY_joint", "FL_HipY_joint", "HR_HipY_joint", "HL_HipY_joint"]
+        self.hipy_indices = torch.zeros(len(hipy_names), dtype=torch.long, device=self.device, requires_grad=False)
+        for i, name in enumerate(hipy_names):
+            self.hipy_indices[i] = self.dof_names.index(name)
+        knee_names = ["FR_Knee_joint", "FL_Knee_joint", "HR_Knee_joint", "HL_Knee_joint"]
+        self.knee_indices = torch.zeros(len(knee_names), dtype=torch.long, device=self.device, requires_grad=False)
+        for i, name in enumerate(knee_names):
+            self.knee_indices[i] = self.dof_names.index(name)
 
     def _get_env_origins(self):
         """ Sets environment origins. On rough terrain the origins are defined by the terrain platforms.
@@ -1138,21 +1154,41 @@ class LeggedRobot(BaseTask):
         #Penalize high power
         return torch.sum(torch.abs(self.dof_vel) * torch.abs(self.torques), dim=1)
 
+    def _reward_power_distribution(self):
+        # checked
+        return torch.square(torch.var(self.torques * self.dof_vel, dim=-1))
+        # return torch.square(torch.var(self.torques_affected_motor_strength * self.dof_vel, dim=-1))
+
     def _reward_base_height(self):
         # Penalize base height away from target
         base_height = self._get_base_heights()
         return torch.square(base_height - self.cfg.rewards.base_height_target)
     
+    def _reward_feet_height(self):
+
+        foot_z = self.feet_pos[:, :, 2]
+        height_error = torch.square(
+            foot_z - self.cfg.rewards.feet_height_target
+        ).view(self.num_envs, -1)
+
+        reward = torch.sum(height_error, dim=1)
+        command_norm = torch.linalg.norm(self.commands[:, :2], dim=1)
+        reward *= command_norm > 0.2
+        return reward
+
+
     def _reward_foot_clearance(self):
         cur_footpos_translated = self.feet_pos - self.root_states[:, 0:3].unsqueeze(1)
         footpos_in_body_frame = torch.zeros(self.num_envs, len(self.feet_indices), 3, device=self.device)
         cur_footvel_translated = self.feet_vel - self.root_states[:, 7:10].unsqueeze(1)
         footvel_in_body_frame = torch.zeros(self.num_envs, len(self.feet_indices), 3, device=self.device)
+        # print(self.base_quat)
         for i in range(len(self.feet_indices)):
-            footpos_in_body_frame[:, i, :] = quat_rotate_inverse(self.base_quat, cur_footpos_translated[:, i, :])
+            footpos_in_body_frame[:, i, :] = quat_rotate_inverse(self.base_quat, cur_footpos_translated[:, i, :]) 
             footvel_in_body_frame[:, i, :] = quat_rotate_inverse(self.base_quat, cur_footvel_translated[:, i, :])
-        
+        # print(footpos_in_body_frame[0, 0, 2])        
         height_error = torch.square(footpos_in_body_frame[:, :, 2] - self.cfg.rewards.clearance_height_target).view(self.num_envs, -1)
+        # print(height_error,self.cfg.rewards.clearance_height_target)  
         foot_leteral_vel = torch.sqrt(torch.sum(torch.square(footvel_in_body_frame[:, :, :2]), dim=2)).view(self.num_envs, -1)
         return torch.sum(height_error * foot_leteral_vel, dim=1)
     
@@ -1180,6 +1216,18 @@ class LeggedRobot(BaseTask):
         # Terminal reward / penalty
         return self.reset_buf * ~self.time_out_buf
     
+    def _reward_hip_pos(self):
+        return torch.sum(torch.square(self.dof_pos[:, self.hipx_indices] - self.default_dof_pos[:, self.hipx_indices]), dim=1)
+
+    def _reward_joint_deviation(self):
+        return torch.sum(torch.square(self.dof_pos[:, self.knee_indices] - self.default_dof_pos[:, self.knee_indices]), dim=1)
+
+
+    def _reward_foot_mirror(self):
+        diff1 = torch.sum(torch.square(self.dof_pos[:,[0,1,2]] - self.dof_pos[:,[9,10,11]]),dim=-1)
+        diff2 = torch.sum(torch.square(self.dof_pos[:,[3,4,5]] - self.dof_pos[:,[6,7,8]]),dim=-1)
+        return 0.5*(diff1 + diff2)
+
     def _reward_dof_pos_limits(self):
         # Penalize dof positions too close to the limit
         out_of_limits = -(self.dof_pos - self.dof_pos_limits[:, 0]).clip(max=0.) # lower limit
@@ -1208,11 +1256,32 @@ class LeggedRobot(BaseTask):
         self.feet_air_time *= ~contact_filt
         return rew_airTime
     
-    def _reward_stumble(self):
+    def _reward_feet_stumble(self):
         # Penalize feet hitting vertical surfaces
         return torch.any(torch.norm(self.contact_forces[:, self.feet_indices, :2], dim=2) >\
              5 *torch.abs(self.contact_forces[:, self.feet_indices, 2]), dim=1)
+
+    def _reward_foot_slide(self):
+        cur_footvel_translated = self.feet_vel - self.root_states[:, 7:10].unsqueeze(1)
+        footvel_in_body_frame = torch.zeros(self.num_envs, len(self.feet_indices), 3, device=self.device)
+        for i in range(len(self.feet_indices)):
+            footvel_in_body_frame[:, i, :] = quat_rotate_inverse(self.base_quat, cur_footvel_translated[:, i, :])
+        foot_leteral_vel = torch.sqrt(torch.sum(torch.square(footvel_in_body_frame[:, :, :2]), dim=2)).view(self.num_envs, -1)
         
+        cost_slide = torch.sum(self.contact_filt * foot_leteral_vel, dim=1)
+        return cost_slide       
+    
+    # def _reward_feet_slide(self):
+    #     # 惩罚 触地时 四足相对base的速度（避免滑动）
+    #     cur_footvel_translated = self.feet_vel - self.root_states[:, 7:10].unsqueeze(1)  # 当前四足相对base的 线速度（世界坐标系）
+    #     # 当前四足相对base的 线速度（body坐标系）
+    #     footvel_in_body_frame = torch.zeros(self.num_envs, len(self.feet_indices), 3, device=self.device)
+    #     for i in range(len(self.feet_indices)):
+    #         footvel_in_body_frame[:, i, :] = quat_rotate_inverse(self.base_quat, cur_footvel_translated[:, i, :])
+    #     # 四足相对base的 线速度 的模
+    #     foot_leteral_vel = torch.sqrt(torch.sum(torch.square(footvel_in_body_frame[:, :, :2]), dim=2)).view(self.num_envs, -1)
+    #     return torch.sum(self.contact_filt * foot_leteral_vel, dim=1)
+
     def _reward_stand_still(self):
         # Penalize motion at zero commands
         return torch.sum(torch.abs(self.dof_pos - self.default_dof_pos), dim=1) * (torch.norm(self.commands[:, :2], dim=1) < 0.1)

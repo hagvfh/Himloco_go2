@@ -25,6 +25,7 @@
 - Play and export the latest policy
    - cd legged_gym/legged_gym/scripts
    - python play.py
+   - python pt2onnx.py --checkpoint model_1900.pt --output model.onnx --device cpu --task go2
 - Deploy
    - cd legged_gym/deploy/deploy_real
    - python deploy_real_go2.py <网卡名称> go2.ymal
